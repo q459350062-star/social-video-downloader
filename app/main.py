@@ -789,7 +789,85 @@ def download(req: DownloadRequest):
         # before -i, otherwise VP9 decoding can still allocate excessive memory.
         # Preserve native HDR HEVC + AAC streams as-is. Re-encoding them wastes RAM
         # and can strip HDR metadata; this is already a Photos-friendly iPhone format.
-        native_hdr_hevc = is_hdr and video_codec in ("hevc", "h265") and audio_codec in ("aac", "")
+        source_pix_fmt = (video_stream.get("pix_fmt") or "").lower()
+        native_hdr_hevc = (
+            is_hdr
+            and video_codec in ("hevc", "h265")
+            and audio_codec in ("aac", "")
+            and any(depth in source_pix_fmt for depth in ("10", "12"))
+        )
+        if native_hdr_hevc:
+            # A stream-copy remux should preserve HDR signaling. If the extractor
+            # identifies HDR but the merged container lost color tags, restore only
+            # the metadata (never re-encode the image) and verify the resulting file.
+            hdr_probe = subprocess.run(
+                [
+                    "ffprobe", "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=color_transfer,color_primaries,color_space,pix_fmt",
+                    "-of", "json", str(path),
+                ],
+                capture_output=True, text=True, timeout=30, check=True,
+            )
+            hdr_streams = json.loads(hdr_probe.stdout).get("streams", [])
+            hdr_output = hdr_streams[0] if hdr_streams else {}
+            output_transfer = (hdr_output.get("color_transfer") or "").lower()
+            output_primaries = (hdr_output.get("color_primaries") or "").lower()
+            output_space = (hdr_output.get("color_space") or "").lower()
+            output_pix_fmt = (hdr_output.get("pix_fmt") or "").lower()
+            if output_transfer not in ("smpte2084", "arib-std-b67") or not output_primaries or not output_space:
+                inferred_transfer = (
+                    "arib-std-b67"
+                    if any("HLG" in value for value in extractor_ranges)
+                    else "smpte2084"
+                )
+                tagged_path = job_dir / f"{path.stem}-hdr-tagged.mp4"
+                tag_command = [
+                    "ffmpeg", "-y", "-threads", "1", "-i", str(path),
+                    "-map", "0", "-c", "copy",
+                    "-color_primaries", "bt2020",
+                    "-color_trc", inferred_transfer,
+                    "-colorspace", "bt2020nc",
+                    "-tag:v", "hvc1", "-movflags", "+faststart",
+                    str(tagged_path),
+                ]
+                try:
+                    subprocess.run(tag_command, capture_output=True, text=True, timeout=600, check=True)
+                except subprocess.CalledProcessError as exc:
+                    logger.error(
+                        "download job %s: HDR metadata remux failed stderr=%s",
+                        job_dir.name, (exc.stderr or "")[-2500:],
+                    )
+                    raise HTTPException(422, "原片识别为 HDR，但容器 HDR 元数据修复失败；已阻止输出可能被识别为 SDR 的文件。")
+                if not tagged_path.exists() or tagged_path.stat().st_size == 0:
+                    raise HTTPException(422, "HDR 元数据修复没有生成有效文件。")
+                path = tagged_path
+                hdr_probe = subprocess.run(
+                    [
+                        "ffprobe", "-v", "error", "-select_streams", "v:0",
+                        "-show_entries", "stream=color_transfer,color_primaries,color_space,pix_fmt",
+                        "-of", "json", str(path),
+                    ],
+                    capture_output=True, text=True, timeout=30, check=True,
+                )
+                hdr_streams = json.loads(hdr_probe.stdout).get("streams", [])
+                hdr_output = hdr_streams[0] if hdr_streams else {}
+                output_transfer = (hdr_output.get("color_transfer") or "").lower()
+                output_primaries = (hdr_output.get("color_primaries") or "").lower()
+                output_space = (hdr_output.get("color_space") or "").lower()
+                output_pix_fmt = (hdr_output.get("pix_fmt") or "").lower()
+            if (
+                output_transfer not in ("smpte2084", "arib-std-b67")
+                or not any(depth in output_pix_fmt for depth in ("10", "12"))
+            ):
+                logger.error(
+                    "download job %s: native HDR verification failed transfer=%s primaries=%s space=%s pix_fmt=%s",
+                    job_dir.name, output_transfer, output_primaries, output_space, output_pix_fmt,
+                )
+                raise HTTPException(422, "原片识别为 HDR，但最终文件未通过 HDR 色彩与位深校验；已阻止交付错误文件。")
+            logger.info(
+                "download job %s: native HDR stream preserved transfer=%s primaries=%s space=%s pix_fmt=%s",
+                job_dir.name, output_transfer, output_primaries, output_space, output_pix_fmt,
+            )
         needs_compat = req.output_mode != "source" and (video_codec != "h264" or audio_codec not in ("aac", "")) and not native_hdr_hevc
         # A "source" download may still be unplayable on iPhone (for example VP9 in MP4).
         # Preserve the original streams only when they are already broadly iOS-compatible;
