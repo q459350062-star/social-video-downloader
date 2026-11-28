@@ -200,8 +200,15 @@ def cobalt_api_request(url: str, output_mode: str = "ios", quality: str = "best"
         urlparse(base_url).netloc, key_format_ok, len(api_key),
     )
     video_quality = "max"
-    if quality.startswith("height:"):
+    if quality == "uhd4k":
+        requested = 2160
+    elif quality == "uhd8k":
+        requested = 4320
+    elif quality.startswith("height:"):
         requested = int(quality.split(":", 1)[1])
+    else:
+        requested = None
+    if requested is not None:
         allowed = [4320, 2160, 1440, 1080, 720, 480, 360, 240, 144]
         video_quality = str(next((h for h in allowed if h <= requested), 144))
     payload = {
@@ -379,6 +386,44 @@ def has_4k60(info: dict, sdr_only: bool = False) -> bool:
     return False
 
 
+def has_native_resolution(info: dict, short_edge: int, long_edge: int) -> bool:
+    """Return true only when the source exposes a native rendition at this resolution."""
+    return any(
+        item.get("vcodec") not in (None, "none")
+        and min(int(item.get("width") or 0), int(item.get("height") or 0)) >= short_edge
+        and max(int(item.get("width") or 0), int(item.get("height") or 0)) >= long_edge
+        for item in info.get("formats", [])
+    )
+
+
+def native_resolution_selector(
+    short_edge: int,
+    long_edge: int,
+    *,
+    max_short_edge: int | None = None,
+    max_long_edge: int | None = None,
+    sdr_only: bool = False,
+) -> str:
+    """Build orientation-aware yt-dlp selectors for landscape and portrait UHD sources."""
+    dynamic_range = "[dynamic_range=SDR]" if sdr_only else ""
+    orientations = [
+        (long_edge, short_edge, max_long_edge, max_short_edge),
+        (short_edge, long_edge, max_short_edge, max_long_edge),
+    ]
+    video_audio = []
+    combined = []
+    for min_width, min_height, max_width, max_height in orientations:
+        constraints = f"[width>={min_width}][height>={min_height}]"
+        if max_width is not None:
+            constraints += f"[width<={max_width}]"
+        if max_height is not None:
+            constraints += f"[height<={max_height}]"
+        constraints += dynamic_range
+        video_audio.append(f"bestvideo{constraints}+bestaudio")
+        combined.append(f"best{constraints}")
+    return "/".join(video_audio + combined)
+
+
 def format_metadata(info: dict) -> dict:
     formats = [
         item for item in info.get("formats", [])
@@ -440,6 +485,8 @@ def format_metadata(info: dict) -> dict:
         "hdr": hdr_values,
         "hdr_available": bool(hdr_values),
         "hdr_status": hdr_status,
+        "native_4k_uhd_available": has_native_resolution(info, 2160, 3840),
+        "native_8k_uhd_available": has_native_resolution(info, 4320, 7680),
         "native_4k60_available": has_4k60(info),
         "native_4k60_sdr_available": has_4k60(info, sdr_only=True),
     }
@@ -519,8 +566,12 @@ def resolve(req: ResolveRequest):
         choices = [{"quality": "best", "label": "最高可用画质（自动合并音视频）"}]
         for height in heights:
             choices.append({"quality": f"height:{height}", "label": f"{height}P（自动匹配音频）"})
+        if has_native_resolution(info, 2160, 3840):
+            choices.insert(1, {"quality": "uhd4k", "label": "原生 4K UHD（3840×2160 / 2160×3840，源站提供时）"})
+        if has_native_resolution(info, 4320, 7680):
+            choices.insert(1, {"quality": "uhd8k", "label": "原生 8K UHD（7680×4320级，源站提供时）"})
         if has_4k60(info):
-            choices.insert(1, {"quality": "4k60", "label": "原生 4K 60FPS（3840×2160级，源站有提供时）"})
+            choices.insert(1, {"quality": "4k60", "label": "原生 4K 60FPS（源站有提供时）"})
 
         return {
             "platform": platform_name(url),
@@ -589,7 +640,7 @@ def download_file(url: HttpUrl, quality: str, output_mode: str = "ios", media_ty
 @app.post("/api/download")
 def download(req: DownloadRequest):
     url = validate_url(str(req.url))
-    if req.quality not in ("best", "4k60") and not re.fullmatch(r"height:[0-9]{1,5}", req.quality):
+    if req.quality not in ("best", "4k60", "uhd4k", "uhd8k") and not re.fullmatch(r"height:[0-9]{1,5}", req.quality):
         raise HTTPException(400, "画质选项无效，请重新解析。")
     if req.output_mode not in ("ios", "source", "sdr"):
         raise HTTPException(400, "输出模式无效，请重新选择。")
@@ -624,6 +675,15 @@ def download(req: DownloadRequest):
             )
         else:
             selector = f"{four_k60_pair}/{four_k60_combined}"
+    elif req.quality == "uhd4k":
+        selector = native_resolution_selector(
+            2160, 3840, max_short_edge=2160, max_long_edge=4096,
+            sdr_only=req.output_mode == "sdr",
+        )
+    elif req.quality == "uhd8k":
+        selector = native_resolution_selector(
+            4320, 7680, sdr_only=req.output_mode == "sdr",
+        )
     elif req.output_mode == "source":
         selector = (
             "bestvideo+bestaudio/best" if req.quality == "best" else
@@ -779,6 +839,22 @@ def download(req: DownloadRequest):
             raise HTTPException(
                 422,
                 "源站实际返回的文件未达到原生 4K 60FPS，已拦截低规格结果；请重新解析或选择最高可用画质。",
+            )
+        if req.quality == "uhd4k" and not (
+            min(actual_width, actual_height) >= 2160
+            and 3840 <= max(actual_width, actual_height) <= 4096
+        ):
+            raise HTTPException(
+                422,
+                "源站实际返回的文件未达到原生 4K UHD，已拦截低规格结果；请重新解析或选择最高可用画质。",
+            )
+        if req.quality == "uhd8k" and not (
+            min(actual_width, actual_height) >= 4320
+            and max(actual_width, actual_height) >= 7680
+        ):
+            raise HTTPException(
+                422,
+                "源站实际返回的文件未达到原生 8K UHD，已拦截低规格结果；请重新解析或选择最高可用画质。",
             )
         audio_stream = next((st for st in streams if st.get("codec_type") == "audio"), None)
         audio_codec = (audio_stream.get("codec_name") or "").lower() if audio_stream else ""
