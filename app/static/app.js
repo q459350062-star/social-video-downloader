@@ -59,9 +59,10 @@ $("resolve").onclick=async()=>{
  }finally{clearTimeout(timeoutId);$("resolve").disabled=false}
 };
 $("formats").addEventListener("change",()=>{
- if($("formats").value==="4k60"){
+ if(["4k60","uhd4k","uhd8k"].includes($("formats").value)){
   $("outputMode").value="source";
-  $("note").textContent="已识别到源站原生 4K 60FPS。已切换为原始画质模式，并优先无损封装为 MP4；视频编码保持不变，非兼容音频会转换为 AAC。若源视频编码本身不受 iPhone 支持，MP4 容器也不代表一定能在照片中播放。";
+  const label=$("formats").value==="uhd8k"?"8K UHD":$("formats").value==="uhd4k"?"4K UHD":"4K 60FPS";
+  $("note").textContent="已选择源站原生 "+label+"。已切换为原始源流模式，避免服务器重新编码造成画质损失或内存溢出。兼容的 H.264/HEVC 会优先无损封装为 MP4；若源编码为 AV1/VP9 等，可能保留原始容器，iPhone 不一定能直接播放。下载后请核对实际分辨率和 HDR 信息。";
  }
  updateDownloadHref();
 });
