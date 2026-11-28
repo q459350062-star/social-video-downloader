@@ -27,9 +27,13 @@ $("paste").onclick=async()=>{try{$("url").value=await navigator.clipboard.readTe
 $("resolve").onclick=async()=>{
  const url=$("url").value.trim(); if(!url){status("请先粘贴视频链接。",true);return}
  currentUrl=url; data=null; $("download").removeAttribute("href"); $("result").classList.add("hidden"); $("resolve").disabled=true; status("正在识别平台并读取源站可用规格…");
+ const controller=new AbortController();
+ const timeoutId=setTimeout(()=>controller.abort(),90000);
  try{
-  const r=await fetch("/api/resolve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url})});
-  const j=await r.json(); if(!r.ok)throw new Error(j.detail||"解析失败");
+  const r=await fetch("/api/resolve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url}),signal:controller.signal});
+  let j;
+  try{j=await r.json()}catch{throw new Error(`服务器返回了非 JSON 响应（HTTP ${r.status}），可能正在重启或暂时过载，请稍后重试。`)}
+  if(!r.ok)throw new Error(j.detail||"解析失败");
   data=j; $("platform").textContent=j.platform; $("title").textContent=j.title;
   $("duration").textContent=j.duration?`时长：${Math.floor(j.duration/60)}分${j.duration%60}秒`:"";
   $("thumb").src=j.thumbnail||""; $("thumb").style.visibility=j.thumbnail?"visible":"hidden";
@@ -50,7 +54,9 @@ $("resolve").onclick=async()=>{
   }
   updateDownloadHref();
   $("result").classList.remove("hidden"); status("解析成功。已列出最高画质及可用分辨率。请直接点击绿色下载按钮。");
- }catch(e){status(e.message||"解析失败，请重试。",true)}finally{$("resolve").disabled=false}
+ }catch(e){
+  status(e.name==="AbortError"?"解析超过90秒，服务器可能正在处理高负载任务，请稍后重试。":(e.message||"解析失败，请重试。"),true);
+ }finally{clearTimeout(timeoutId);$("resolve").disabled=false}
 };
 $("formats").addEventListener("change",()=>{
  if($("formats").value==="4k60"){
@@ -60,3 +66,5 @@ $("formats").addEventListener("change",()=>{
  updateDownloadHref();
 });
 $("outputMode").addEventListener("change",updateDownloadHref);
+$("mediaType").addEventListener("change",updateDownloadHref);
+$("thumb").onerror=()=>{$("thumb").style.visibility="hidden";};
