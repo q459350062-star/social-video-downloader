@@ -47,6 +47,19 @@ class PipelineGuardRegressionTests(unittest.TestCase):
         self.assertIn("native HDR stream preserved", source)
         self.assertIn("native HDR verification failed", source)
 
+    def test_native_uhd_choices_and_download_verification_are_present(self):
+        source = (Path(__file__).parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("has_native_resolution(info, 2160, 3840)", source)
+        self.assertIn("has_native_resolution(info, 4320, 7680)", source)
+        self.assertIn('req.quality == "uhd4k"', source)
+        self.assertIn('req.quality == "uhd8k"', source)
+        self.assertIn("native_resolution_selector", source)
+
+    def test_uhd_download_defaults_to_source_mode_in_mobile_ui(self):
+        app_js = (Path(__file__).parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('["4k60","uhd4k","uhd8k"]', app_js)
+        self.assertIn('$("outputMode").value="source"', app_js)
+
     def test_mobile_resolve_has_timeout_and_media_type_refresh(self):
         app_js = (Path(__file__).parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("new AbortController()", app_js)
