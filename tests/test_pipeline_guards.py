@@ -38,6 +38,21 @@ class PipelineGuardRegressionTests(unittest.TestCase):
                         guarded = "is_instagram" in ast.unparse(keyword.value)
         self.assertTrue(guarded, "Instagram source must not be transcoded before HDR metadata is inspected")
 
+    def test_native_hdr_requires_ten_bit_hevc_and_validates_output_metadata(self):
+        node = self.functions["download"]
+        source = ast.get_source_segment((Path(__file__).parents[1] / "app" / "main.py").read_text(encoding="utf-8"), node)
+        self.assertIn("source_pix_fmt", source)
+        self.assertIn('("10", "12")', source)
+        self.assertIn("HDR metadata remux failed", source)
+        self.assertIn("native HDR stream preserved", source)
+        self.assertIn("native HDR verification failed", source)
+
+    def test_mobile_resolve_has_timeout_and_media_type_refresh(self):
+        app_js = (Path(__file__).parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("new AbortController()", app_js)
+        self.assertIn("clearTimeout(timeoutId)", app_js)
+        self.assertIn('$("mediaType").addEventListener("change",updateDownloadHref)', app_js)
+
 
 if __name__ == "__main__":
     unittest.main()
